@@ -8,6 +8,12 @@
 .section-row{border:1px solid #dce6ed;border-radius:10px;background:#f8fafc;padding:12px;display:grid;gap:9px;margin:0 0 10px}.section-row .section-controls{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.section-row .section-controls input{flex:1 1 150px}.section-row textarea{min-height:70px}.section-row .mini{padding:6px 8px;min-width:32px}.empty-view{padding:25px 0;color:#67798a;font-size:14px}.section .preline{line-height:1.65}.editor .field>.hint{margin-bottom:2px}
 .node span:first-child{white-space:pre-line}.node.compact{font-size:12.5px;padding:4px 5px;gap:3px}.node.compact .info{width:13px;height:13px;font-size:10px;line-height:11px}.node.team.diamond{padding:0 25px}
 .node .node-label{min-width:0;overflow-wrap:anywhere;max-height:100%;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.node.compact .node-label{line-height:1.2}.node:not(.diamond):not(.compact){padding-top:4px;padding-bottom:4px}.node.diamond .node-label{max-height:52px}
+body > header .toolbar{max-width:620px}
+.history-message{padding:0 24px;color:#526576;font-size:14px}
+.history-row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 0;border-top:1px solid #dce6ed}
+.history-row strong{overflow-wrap:anywhere}
+.history-row .hint{margin-top:5px}
+.history-dialog .close{border:0;font-size:22px;padding:0 8px}
 #gate{width:min(360px,90vw);margin:18vh auto;padding:30px;background:white;border:1px solid #dce6ed;border-radius:14px;box-shadow:0 12px 40px #1932490c}
 #gate input,#gate button{display:block;width:100%;padding:12px;margin-top:14px;font-size:16px}
 #gate input{border:1px solid #abc1d2;border-radius:7px}
@@ -26,8 +32,8 @@ const connection = {"url": "https://pdkfhnfotbclbctovlqu.supabase.co", "publisha
 const gate = document.getElementById("gate");
 const sealed = document.getElementById("sealed");
 
-async function requestAccess(params) {
-  const response = await fetch(connection.url + "/rest/v1/rpc/roadmap_access", {
+async function requestAccess(params, endpoint = "roadmap_access") {
+  const response = await fetch(connection.url + "/rest/v1/rpc/" + endpoint, {
     method: "POST",
     headers: {apikey: connection.publishableKey, "Content-Type": "application/json"},
     body: JSON.stringify(params),
@@ -107,34 +113,18 @@ async function loadRoadmap() {
   setStatus("正在讀取共用版本…");
   try {
     const rows = await requestAccess({session_id: session});
-    const records = new Map(rows.map(row => [row.id, row]));
-    if (!["_version", ...nodes.map(node => node.id)].every(id => records.has(id))) {
-      throw new Error("Roadmap records are missing");
-    }
-
-    const version = records.get("_version");
-    data.version = version.content ?? data.version;
-    versionInput.value = data.version;
-    document.title = "流程圖 " + data.version;
-    revisions.set(version.id, version.revision);
-    for (const node of nodes) {
-      const {content, revision} = records.get(node.id);
-      if (content !== null) {
-        const {title, status, sections, links} = content;
-        Object.assign(node, {title, status, sections, links});
-      }
-      revisions.set(node.id, revision);
-    }
-
+    applyRows(rows);
+    saveVersionBtn.disabled = false;
+    historyBtn.disabled = false;
     ready = true;
     versionInput.disabled = false;
     setStatus("已載入共用版本");
   } catch {
+    drawNodes();
     retryBtn.hidden = false;
     setStatus("無法載入共用版本，目前顯示網頁內的底稿。", true);
   }
   exportBtn.disabled = false;
-  drawNodes();
 }
 
 async function saveSharedRecord(id, content) {
@@ -158,43 +148,201 @@ function saveError(error, record) {
   return "無法確認儲存結果，修改仍保留在輸入欄。請再試一次。";
 }
 
+const historyBtn = small("歷史版本", openHistory);
+historyBtn.className = "action";
+const returnBtn = small("返回共用版", () => {
+  preview = null;
+  versionInput.value = previousInput;
+  versionInput.disabled = false;
+  saveVersionBtn.hidden = false;
+  returnBtn.hidden = true;
+  document.title = "流程圖 " + data.version;
+  setStatus(dirty ? "版本編號尚未儲存" : "共用版本", dirty);
+  drawNodes();
+});
+returnBtn.className = "action";
+returnBtn.hidden = true;
+const historyDialog = el("dialog", "history-dialog");
+historyDialog.setAttribute("aria-label", "歷史版本");
+const historyHeader = el("header");
+const historyClose = small("×", () => historyDialog.close(), "close");
+historyClose.setAttribute("aria-label", "關閉歷史版本");
+historyHeader.append(el("h2", "", "歷史版本"), historyClose);
+const historyList = el("div", "body");
+const historyMessage = el("p", "history-message");
+historyMessage.setAttribute("role", "status");
+historyDialog.append(historyHeader, historyMessage, historyList);
+let previousInput;
+let preview = null;
+
+function historyRequest(operation, args = {}) {
+  return requestAccess({session_id: session, operation, args}, "roadmap_history");
+}
+
+function applyRows(rows) {
+  const records = new Map(rows.map(row => [row.id, row]));
+  if (!["_version", ...nodes.map(node => node.id)].every(id => records.has(id))) {
+    throw new Error("Roadmap records are missing");
+  }
+
+  const version = records.get("_version");
+  data.version = version.content ?? data.version;
+  versionInput.value = data.version;
+  document.title = "流程圖 " + data.version;
+  revisions.set(version.id, version.revision);
+  for (const node of nodes) {
+    const {content, revision} = records.get(node.id);
+    if (content !== null) {
+      const {title, status, sections, links} = content;
+      Object.assign(node, {title, status, sections, links});
+    }
+    revisions.set(node.id, revision);
+  }
+  drawNodes();
+}
+
+function setHistoryBusy(busy) {
+  historyClose.disabled = busy;
+  historyList.inert = busy;
+  historyDialog.oncancel = busy ? event => event.preventDefault() : null;
+}
+
+function historyError(error) {
+  if (error.status === 403) return "驗證已過期，請重新整理並輸入密碼。";
+  if (error.status === 409) return "共用內容已更新，請重新整理後再操作。";
+  return "無法確認結果，請重新整理後查看共用版及歷史紀錄。";
+}
+
+async function openHistory() {
+  if (!ready || saving) return;
+  historyDialog.showModal();
+  historyList.replaceChildren();
+  historyMessage.textContent = "正在讀取歷史版本…";
+  setHistoryBusy(true);
+  try {
+    const entries = await historyRequest("list");
+    historyMessage.textContent = entries.length ? "儲存時間（台灣時間）" : "尚無歷史版本。按「儲存版本」即可保存整張圖。";
+    for (const entry of entries) {
+      const row = el("div", "history-row");
+      const info = el("div");
+      const date = new Date(entry.saved_at).toLocaleString("zh-TW", {
+        timeZone: "Asia/Taipei", hour12: false
+      });
+      info.append(el("strong", "", entry.label), el("div", "hint", date + (entry.backup ? " · 還原前備份" : "")));
+      const actions = el("div", "dialog-actions");
+      actions.append(
+        small("查看", () => viewVersion(entry, date)),
+        small("匯出", () => viewVersion(entry, date, true)),
+        small("還原", () => restoreVersion(entry, date))
+      );
+      row.append(info, actions);
+      historyList.append(row);
+    }
+  } catch (error) {
+    historyMessage.textContent = historyError(error);
+  } finally {
+    setHistoryBusy(false);
+  }
+}
+
+async function viewVersion(entry, date, download = false) {
+  setHistoryBusy(true);
+  historyMessage.textContent = "正在讀取版本…";
+  try {
+    const stations = await historyRequest("view", {id: entry.id});
+    const snapshot = {
+      version: entry.label,
+      nodes: nodes.map(node => ({...node, ...stations[node.id]}))
+    };
+    if (download) {
+      downloadHTML(snapshot);
+      historyMessage.textContent = "已匯出 " + entry.label + "，可直接離線開啟。";
+      return;
+    }
+    if (!preview) previousInput = versionInput.value;
+    preview = snapshot;
+    historyDialog.close();
+    versionInput.value = entry.label;
+    versionInput.disabled = true;
+    saveVersionBtn.hidden = true;
+    returnBtn.hidden = false;
+    document.title = "唯讀 · 流程圖 " + entry.label;
+    setStatus("歷史版本 · 唯讀 · " + date);
+    drawNodes();
+  } catch (error) {
+    historyMessage.textContent = historyError(error);
+  } finally {
+    setHistoryBusy(false);
+  }
+}
+
+async function restoreVersion(entry, date) {
+  if (!confirm("要將共用流程圖還原至 " + entry.label + "（" + date + "）嗎？系統會先備份目前的共用內容。" +
+      (dirty ? "尚未儲存的版本編號會被取代。" : ""))) return;
+  saving = true;
+  setHistoryBusy(true);
+  historyMessage.textContent = "正在備份並還原…";
+  try {
+    const rows = await historyRequest("restore", {id: entry.id, revisions: Object.fromEntries(revisions)});
+    preview = null;
+    dirty = false;
+    applyRows(rows);
+    historyDialog.close();
+    versionInput.disabled = false;
+    saveVersionBtn.hidden = false;
+    saveVersionBtn.disabled = false;
+    returnBtn.hidden = true;
+    setStatus("已還原至 " + entry.label + "，還原前的內容已備份。");
+  } catch (error) {
+    historyMessage.textContent = historyError(error);
+  } finally {
+    saving = false;
+    setHistoryBusy(false);
+  }
+}
+
 async function saveVersion() {
-  const version = versionInput.value.trim();
-  if (!ready || saving || !version) return;
+  const label = versionInput.value.trim();
+  if (!ready || saving || preview || !label) return;
   saving = true;
   versionInput.disabled = true;
   saveVersionBtn.disabled = true;
   exportBtn.disabled = true;
+  historyBtn.disabled = true;
+  container.inert = true;
   setStatus("正在儲存版本…");
   try {
-    await saveSharedRecord("_version", version);
-    data.version = version;
-    document.title = "流程圖 " + version;
-    versionInput.value = version;
+    const defaults = {};
+    for (const {id, title, status, sections, links} of nodes) {
+      if (revisions.get(id) === 0) defaults[id] = {title, status, sections, links};
+    }
+    const rows = await historyRequest("save", {label, revisions: Object.fromEntries(revisions), defaults});
+    applyRows(rows);
     dirty = false;
-    setStatus("版本已儲存");
+    setStatus("已將 " + label + " 存入歷史版本");
   } catch (error) {
-    setStatus(saveError(error, "版本"), true);
+    setStatus(historyError(error), true);
   } finally {
     saving = false;
     versionInput.disabled = false;
-    saveVersionBtn.disabled = !dirty;
+    saveVersionBtn.disabled = false;
+    historyBtn.disabled = false;
+    container.inert = false;
     exportBtn.disabled = false;
   }
 }
-
 function el(tag,cls,txt){const a=document.createElement(tag);if(cls)a.className=cls;if(txt!==undefined)a.textContent=txt;return a}
 function validURL(raw){try{const u=new URL(raw);return u.protocol==="http:"||u.protocol==="https:"}catch{return false}}
 function setDirty(v){dirty=v;state.textContent=v?"有修改尚未匯出":"尚無未匯出的修改";state.classList.toggle("dirty",v)}
 function lines(value){return String(value||"").split(/\r?\n/).map(v=>v.trim()).filter(Boolean)}
-function drawNodes(){container.replaceChildren();nodes.forEach(n=>{const btn=el("button","node "+n.lane+(n.shape?" "+n.shape:"")+(n.compact?" compact":""));btn.style.cssText="left:"+n.x+"px;top:"+n.y+"px;width:"+n.w+"px;height:"+n.h+"px";btn.dataset.id=n.id;btn.dataset.state=n.status;btn.title=n.title;btn.type="button";btn.setAttribute("aria-haspopup","dialog");btn.setAttribute("aria-label",n.title+"：查看詳細資料");const info=el("span","info","i");info.setAttribute("aria-hidden","true");const label=el("span","node-label",n.title);btn.append(label,info);btn.addEventListener("click",()=>openNode(n));container.append(btn)})}
+function drawNodes(){container.replaceChildren();(preview ?? data).nodes.forEach(n=>{const btn=el("button","node "+n.lane+(n.shape?" "+n.shape:"")+(n.compact?" compact":""));btn.style.cssText="left:"+n.x+"px;top:"+n.y+"px;width:"+n.w+"px;height:"+n.h+"px";btn.dataset.id=n.id;btn.dataset.state=n.status;btn.title=n.title;btn.type="button";btn.setAttribute("aria-haspopup","dialog");btn.setAttribute("aria-label",n.title+"：查看詳細資料");const info=el("span","info","i");info.setAttribute("aria-hidden","true");const label=el("span","node-label",n.title);btn.append(label,info);btn.addEventListener("click",()=>openNode(n));container.append(btn)})}
 function section(title,value){const sec=el("section","section");sec.append(el("h3","",title));
  if(Array.isArray(value)&&value.length){const ul=el("ul");value.forEach(v=>{const li=el("li");if(typeof v==="object"&&validURL(v.url)){const a=el("a","",v.label||v.url);a.href=v.url;a.target="_blank";a.rel="noopener noreferrer";li.append(a)}else li.textContent=String(v);ul.append(li)});sec.append(ul)}
  else if(typeof value==="string"&&value.trim()){sec.append(el("p","preline",value))}
  else sec.append(el("p","pending","待盤點／確認"));body.append(sec)}
 function header(n){const role=document.getElementById("popRole");role.replaceChildren(el("span","",n.role+" · 暫定泳道"),document.createElement("br"));const tag=el("span","status-tag",n.status||"待釐清");tag.dataset.status=n.status||"待釐清";role.append(tag);document.getElementById("popTitle").textContent=n.title;document.getElementById("dialogFoot").textContent=editing?(online?"儲存後會更新共用站點。":"修改完畢請先儲存站點，再由主畫面匯出 HTML。"):"討論底稿｜未確認內容不得作為正式作業依據"}
-function showView(n){editing=false;header(n);editBtn.hidden=!ready;body.replaceChildren();const populated=(n.sections||[]).filter(s=>s.title.trim()&&s.body.trim());populated.forEach(s=>section(s.title,s.body));if(n.links?.length)section("外部超連結",n.links);if(!populated.length&&!n.links?.length)body.append(el("p","empty-view",ready?"尚未填寫內容。點選編輯內容即可新增小節。":"尚未填寫內容。"))}
-function openNode(n){current=n;showView(n);popup.showModal();(ready?editBtn:closeBtn).focus()}
+function showView(n){editing=false;header(n);editBtn.hidden=!ready||Boolean(preview);body.replaceChildren();const populated=(n.sections||[]).filter(s=>s.title.trim()&&s.body.trim());populated.forEach(s=>section(s.title,s.body));if(n.links?.length)section("外部超連結",n.links);if(!populated.length&&!n.links?.length)body.append(el("p","empty-view",ready&&!preview?"尚未填寫內容。點選編輯內容即可新增小節。":"尚未填寫內容。"))}
+function openNode(n){current=n;showView(n);popup.showModal();(ready&&!preview?editBtn:closeBtn).focus()}
 function field(label,name,value,hint,kind="textarea"){const wrap=el("div","field"), id="edit-"+name, lab=el("label","",label),input=el(kind);lab.htmlFor=id;input.id=id;input.name=name;if(kind==="textarea")input.rows=3;input.value=value||"";wrap.append(lab);if(hint)wrap.append(el("span","hint",hint));wrap.append(input);return [wrap,input]}
 function small(text,callback,cls=""){const b=el("button","action mini "+cls,text);b.type="button";b.addEventListener("click",callback);return b}
 function showEditor(n){editing=true;header(n);editBtn.hidden=true;body.replaceChildren();const form=el("form","editor");
@@ -263,32 +411,34 @@ function showEditor(n){editing=true;header(n);editBtn.hidden=true;body.replaceCh
  body.append(form);titleInput.focus()
 }
 function closePopup(){if(saving&&editing)return;if(editing&&!confirm("尚未儲存目前站點的編輯。確定要放棄這次修改？"))return;editing=false;popup.close()}
-closeBtn.addEventListener("click",closePopup);editBtn.addEventListener("click",()=>{if(current&&ready&&!saving)showEditor(current)});popup.addEventListener("cancel",e=>{e.preventDefault();closePopup()});popup.addEventListener("click",e=>{if(e.target===popup){const r=popup.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closePopup()}});
+closeBtn.addEventListener("click",closePopup);editBtn.addEventListener("click",()=>{if(current&&ready&&!saving&&!preview)showEditor(current)});popup.addEventListener("cancel",e=>{e.preventDefault();closePopup()});popup.addEventListener("click",e=>{if(e.target===popup){const r=popup.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closePopup()}});
 function serializeData(d){return JSON.stringify(d).replace(/</g,"\\u003c").replace(/\u2028/g,"\\u2028").replace(/\u2029/g,"\\u2029")}
+function downloadHTML(snapshot) {
+  const version = snapshot.version;
+  const page = offlinePage.cloneNode(true);
+  page.querySelector("#roadmap-data").textContent = serializeData(snapshot);
+  page.querySelector("#versionInput").setAttribute("value", version);
+  page.querySelector("title").textContent = "流程圖 " + version;
+  const blob = new Blob(["<!doctype html>\n", page.outerHTML], {type: "text/html;charset=utf-8"});
+  const link = el("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "NTUH_Innovations_Roadmap_" + version.replace(/[^a-zA-Z0-9_.-]/g, "_") + ".html";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+}
+
 function exportHTML() {
-  exportBtn.disabled = true;
   try {
-    const page = offlinePage.cloneNode(true);
     const version = versionInput.value.trim() || data.version;
-    page.querySelector("#roadmap-data").textContent = serializeData({...data, version});
-    page.querySelector("#versionInput").setAttribute("value", version);
-    page.querySelector("title").textContent = "流程圖 " + version;
-    const blob = new Blob(["<!doctype html>\n", page.outerHTML], {type: "text/html;charset=utf-8"});
-    const link = el("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = "NTUH_Innovations_Roadmap_" + version.replace(/[^a-zA-Z0-9_.-]/g, "_") + ".html";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    downloadHTML(preview ?? {...data, version});
     if (!online) setDirty(false);
-    if (!dirty) setStatus("已匯出 HTML，可直接離線開啟。");
+    if (!dirty && !preview) setStatus("已匯出 HTML，可直接離線開啟。");
   } catch {
     setStatus("匯出失敗，請再試一次。", true);
-  } finally {
-    exportBtn.disabled = false;
   }
 }
 versionInput.value = data.version;
-    document.title = "流程圖 " + data.version;
+document.title = "流程圖 " + data.version;
 exportBtn.addEventListener("click", exportHTML);
 window.addEventListener("beforeunload", event => {
   if (dirty || editing || saving) {
@@ -298,7 +448,10 @@ window.addEventListener("beforeunload", event => {
 });
 
 if (online) {
-  instructions.textContent = "點選站點 → 編輯內容 → 儲存站點。匯出的 HTML 可離線開啟，無需密碼。";
+  exportBtn.before(returnBtn, historyBtn);
+  document.body.append(historyDialog);
+  historyBtn.disabled = true;
+  instructions.textContent = "點選站點 → 編輯內容 → 儲存站點。「儲存版本」會保存整張圖。匯出的 HTML 可離線開啟，無需密碼。";
   saveVersionBtn.hidden = false;
   saveVersionBtn.disabled = true;
   versionInput.disabled = true;
@@ -306,7 +459,7 @@ if (online) {
   versionInput.addEventListener("input", () => {
     const version = versionInput.value.trim();
     dirty = version !== data.version;
-    saveVersionBtn.disabled = !dirty || !version;
+    saveVersionBtn.disabled = !version;
     setStatus(dirty ? "版本尚未儲存" : "已載入共用版本", dirty);
   });
   saveVersionBtn.addEventListener("click", saveVersion);
